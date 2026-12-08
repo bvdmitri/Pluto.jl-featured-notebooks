@@ -1,5 +1,5 @@
 ### A Pluto.jl notebook ###
-# v1.0.4
+# v1.1.0
 
 #> [frontmatter]
 #> tags = ["machine learning", "bayesian inference", "rxinfer", "regression", "probabilistic programming"]
@@ -36,12 +36,18 @@ using RxInfer, Plots, PlutoUI, StableRNGs, LinearAlgebra
 md"""
 # Bayesian regression with feature functions
 
-Below are 40 noisy measurements of a function. A model gets to see the blue points; the red ones are hidden from it. Each gray curve is a guess at the function that fits the blue points, sampled from the posterior distribution that [RxInfer.jl](https://rxinfer.com) computes.
+Imagine you have collected some observations of some process and you would like to fit a curve to match your observations? How would you do that? A typical tool for this kind of problem is to use the [__regression analysis__](https://en.wikipedia.org/wiki/Regression_analysis). But what if your observations are noisy? What if you don't know exactly the shape of the curve you're looking for? What if...? In other words, there is so much __uncertainty__. Here is where Bayesian approach and specifically Bayesian regression may help you. 
+
+To demonstrate that, first look at this graph:
 """
 
 # ╔═╡ 9a09c726-9554-46ea-bf9e-b8a1c010e1a6
 md"""
-Near the blue points the guesses agree. In the gap they spread apart, because the data say little about the function there. This notebook builds the model behind this picture in a few lines of RxInfer code, and then looks at the choice that shapes every guess: the **feature functions** the guesses are built from.
+Imagine the blue points are our _collected_ observations and the red points are _hidden_. We are interested to 
+- find the best explanation for the blue observations a.k.a fit a curve
+- predict what the values of our curve could have been for the region where we don't have observations
+
+The picture shows one of the potential candidates for fitting a curve to the blue observations and also demonstrates the shaded area, which is the area with a lot of uncertainty and many potential candidates for the hidden curve. This notebook builds the model behind this picture in a few lines of RxInfer code.
 
 It is adapted from the RxInfer example [Feature Functions in Bayesian Regression](https://examples.rxinfer.com/categories/basic_examples/feature_functions_in_bayesian_regression/), which follows Chapter 4.1 of [*Probabilistic Numerics*](https://www.probabilistic-numerics.org/textbooks/) by Hennig, Osborne and Kersting.
 """
@@ -51,15 +57,15 @@ TableOfContents()
 
 # ╔═╡ 15829721-1ac2-40ae-89c5-d123345d4556
 md"""
-## The data
+## Hidden function
 
-We pick a function, evaluate it at evenly spaced points between −8 and 8, and add Gaussian noise with standard deviation σ. Some of the points are then hidden from the model, so that we can see how it does where it has no data. The seed fixes the noise: the same settings give the same points on every computer.
+The plot below demonstrates a hidden (true) function and collected observations together with some unexplored area. You can change the settings, pick a different function, add noise, adjust the amount of points and change the area that is unexplored.
 """
 
 # ╔═╡ c409e27a-4d8a-4bac-9d8b-78cfa9d04683
 truths = [
-    "cubic" => x -> x^3 / 27 + x^2 / 4 - x - 10,  # the function of the original example
     "wave"  => x -> 3sin(x) + x / 2,
+    "cubic" => x -> x^3 / 27 + x^2 / 4 - x - 10, 
     "step"  => x -> x < 1 ? -4.0 : 4.0,
 ]
 
@@ -85,11 +91,9 @@ Points $(@bind N Slider(10:5:80, default = 40, show_value = true))
 begin
     X = collect(range(-8, 8, length = N))
     truth = Dict(truths)[truth_name]
-    Y = truth.(X) .+ σ .* randn(StableRNG(seed), N)
-end
+    H = truth.(X)
+    Y = H .+ σ .* randn(StableRNG(seed), N)
 
-# ╔═╡ 5a9ad99d-e8e2-437d-a8b4-33e38b03d5b2
-begin
     is_hidden = Dict(hiding_rules)[hidden].(X)
     x_seen, y_seen = X[.!is_hidden], Y[.!is_hidden]
     x_hidden, y_hidden = X[is_hidden], Y[is_hidden]
@@ -99,15 +103,18 @@ end
 md"""
 ## Feature functions
 
-The model writes the unknown function as a weighted sum of fixed functions ``\phi_i`` that we choose, the features:
+We are going to write a _probabilistic model_ with RxInfer, but first, we make an assumption, that our underlying curve may be described as a weighted sum of a set of fixed simpler functions, which we will refer to as _feature functions_. We choose the feature functions ``\phi_i`` ourselves. The hidden functions then could be written as:
 
 ```math
 f(x) = \omega_0 + \sum_{i=1}^{F} \omega_i \, \phi_i(x) = \phi(x)^\top \omega .
 ```
 
-The weights ``\omega`` are unknown. Before seeing data we give them a Gaussian prior, ``\omega \sim \mathcal{N}(0, \sigma_\omega^2 I)``. Random weights make ``f`` a random function, so a prior over weights is also a prior over functions. The constant ``\omega_0`` lets every family shift the curve up or down.
+Even though we choose the feature functions, the weights ``\omega`` are still unknown. Before seeing data we could give them a Gaussian prior, ``\omega \sim \mathcal{N}(0, \sigma_\omega^2 I)``. Random weights make ``f`` a random function, so a prior over weights is also a prior over functions.
+"""
 
-Each family below takes the number of features ``F`` and a width ``\ell``, and returns a vector of functions. Centers are spread evenly over the data range. Every feature is of order one between −8 and 8, so the same ``\sigma_\omega`` makes sense for all families.
+# ╔═╡ d4976d03-bb5a-4f5b-88f7-b49a67e237c4
+md"""
+But which simpler functions should we take? There are many options and the choice is ours. Below are a few _families_ of feature functions: polynomials, waves, steps, V shapes, two kinds of bumps and sigmoids. Each family takes the number of features ``F`` and returns ``F`` functions. The bumps and the sigmoids also take a width ``\ell``. Steps, V shapes, bumps and sigmoids are placed at ``F`` evenly spaced centers between −8 and 8, where our observations are.
 """
 
 # ╔═╡ 2f159e95-1a23-4573-a1ba-6a427a5ec393
@@ -125,152 +132,145 @@ families = [
 ]
 
 # ╔═╡ 28d2a410-7497-4874-aa94-4fac5afda7a1
-features(name, F, ℓ) = [(x -> 1.0); Dict(families)[name](F, ℓ)]  # ϕ₀(x) = 1 comes first
+features(name, F, ℓ) = [
+	(x -> 1.0); # ϕ₀(x) = 1 comes first, constant to shift up and down
+	Dict(families)[name](F, ℓ)
+]
 
 # ╔═╡ cf3f57cd-81c4-472f-bea4-83cdedbdcdad
 md"""
-Pick a family and see what the model believes before and after it sees the data. The width ``\ell`` only affects the bumps and the sigmoids.
+What do these families look like, and what kind of curves can we build from them? To build a curve we need the weights. Here is the formula from above in code. It takes the feature functions and the weights, and returns the curve as a function of ``x``:
 """
 
-# ╔═╡ d61f609d-a5c2-41b4-9c98-a6c0f6f3b5d2
-md"""
-Family $(@bind family Select(first.(families), default = "Gaussian bumps"))
- · features F $(@bind F Slider(2:30, default = 10, show_value = true))
- · width ℓ $(@bind ℓ Slider([0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0], default = 1.0, show_value = true))
-
-Prior std σω $(@bind σω Slider([0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0], default = 10.0, show_value = true))
- · x range ± $(@bind x_max Slider([10, 15, 20, 30], default = 10, show_value = true))
- · show the true function $(@bind show_truth CheckBox(default = true))
-"""
-
-# ╔═╡ 3735bb8a-cda7-4115-a256-76601b6bd694
-ϕs = features(family, F, ℓ)
+# ╔═╡ 5304eb43-5021-4e3b-ba07-511ad68e9b0a
+curve(ϕs, ω) = x -> sum(ω[i] * ϕs[i](x) for i in eachindex(ϕs))
 
 # ╔═╡ 4986b07e-5511-45e4-ae87-4eba30100788
 md"""
-The top strip shows the features. The left panel shows three functions drawn from the prior, before any data. The right panel shows the posterior after the model has seen the blue points: its mean, a band of ±2 standard deviations (about 95 %), and 20 functions drawn from it. The dashed line is the true function, which the model never sees.
+The top plot shows the feature functions of the selected family, each one as an individual curve. The bottom plot shows three curves built from them, with weights drawn at random from the prior, `σω .* randn(length(ϕs))`. Click the button to draw new weights. The curves change, but they keep the character of their family.
 
 Some things to try:
 
-- Set F to 2. The few features cannot follow the points, yet the band stays narrow: the model is confident about a curve that is wrong.
-- Choose Gaussian bumps with the smallest width. Between the centers every feature is close to zero, so the curve falls back to the constant there.
-- Widen the x range to see what each family does away from the data. Polynomials shoot off, bumps and sigmoids level out, waves repeat every 20 units, and V shapes continue as straight lines.
-- Set the prior std to 0.1. The prior now allows only small weights, and the posterior cannot reach the points.
+- Compare the families. Curves built from polynomials and waves are smooth, curves built from steps jump, and curves built from V shapes are made of straight pieces.
+- Increase the number of features ``F``. The curves become more wiggly, because they are built from more pieces.
+- Change the width ``\ell`` of the Gaussian bumps. With narrow bumps the curves are spiky and fall back to a constant between the bumps. With wide bumps they become smooth.
+- Change the prior std ``\sigma_\omega``. It controls how large the weights are. The curves keep their shape, but look at the numbers on the y axis, they grow and shrink together with ``\sigma_\omega``.
+- Widen the x range to see what happens outside of −8 and 8, where we placed the feature functions. Polynomials shoot off, bumps and sigmoids level out, waves repeat themselves and V shapes continue as straight lines.
+
+Notice that these random curves have nothing to do with our observations. We haven't used them yet. This is what we do next.
 """
 
 # ╔═╡ 805cedff-4337-460b-a47b-6eaf84e10fce
 md"""
-## The model in RxInfer
+## Learning the weights from observations
 
-Written out, the model is
+So far we have only played with random weights. But we do have observations, the blue points, and they tell us something about the weights. A random curve that goes far away from the blue points is a bad explanation of our observations, so the weights that made it are not very plausible. A curve that passes close to the blue points is a much better explanation. How do we turn this intuition into a computation?
+
+For that we need one more assumption: how our observations come out of the hidden curve. We assume that each observation ``y_i`` is the value of the curve at ``x_i`` plus some Gaussian noise, and that we know the standard deviation ``\sigma`` of the noise (it is the noise slider above):
 
 ```math
-\omega \sim \mathcal{N}(0, \sigma_\omega^2 I), \qquad y_i \sim \mathcal{N}\big(\phi(x_i)^\top \omega,\ \sigma^2\big) \quad \text{for every seen point } i,
+y_i = f(x_i) + \varepsilon_i, \qquad \varepsilon_i \sim \mathcal{N}(0, \sigma^2) .
 ```
 
-where ``\phi(x_i)`` is the vector of all features evaluated at ``x_i``. In RxInfer, a model is a function marked with `@model`. Lines with `~` declare random variables; the other lines are ordinary Julia.
+Together with the prior on the weights, this is our _probabilistic model_:
+
+```math
+\omega \sim \mathcal{N}(0, \sigma_\omega^2 I), \qquad f(x_i) = \phi(x_i)^\top \omega, \qquad y_i \sim \mathcal{N}\big(f(x_i), \sigma^2\big) .
+```
+
+In RxInfer we write it down almost as it is. A model is a Julia function marked with `@model`. The `~` sign says that a variable is random and follows a distribution. The `:=` sign gives a name to a variable that is computed from other variables, here the value of the curve at ``x_i``:
 """
 
 # ╔═╡ 62a29264-c488-4e6f-a02b-1edb25c0cb3e
 @model function feature_regression(ϕs, x, y, σω, σ)
-    F = length(ϕs)
-    μ, Σ = zeros(F), Matrix(float(σω)^2 * I, F, F)  # float() lets integer inputs work too
-    ω ~ MvNormal(mean = μ, covariance = Σ)
+    ω ~ MvNormal(mean = zeros(length(ϕs)), covariance = σω^2 * diageye(length(ϕs)))
     for i in eachindex(y)
-        ϕₓ = [ϕ(x[i]) for ϕ in ϕs]  # all features at x[i]
-        y[i] ~ Normal(mean = dot(ϕₓ, ω), variance = float(σ)^2)
+        f[i] := dot([ϕ(x[i]) for ϕ in ϕs], ω)
+        y[i] ~ Normal(mean = f[i], variance = σ^2)
     end
 end
 
 # ╔═╡ 54117dfe-7fcc-40e1-b5ee-80b1b722889c
 md"""
-`ϕs` is the vector of features, `x` and `y` are the seen points, `σω` is the prior standard deviation of the weights, and `σ` is the standard deviation of the noise, which the model knows. To run inference, call `infer` with the model (all arguments except `y`) and the data:
+The model takes the feature functions `ϕs`, the locations `x` and the values `y` of our observations, the prior std `σω` of the weights and the noise std `σ`. Now we only need to tell RxInfer which values we have observed, and ask it to _infer_ the weights:
 """
-
-# ╔═╡ df01f7ab-d316-42a9-be67-06cf9f9ed930
-fit(ϕs; x, y, σω, σ) = infer(
-    model = feature_regression(ϕs = ϕs, x = x, σω = σω, σ = σ),
-    data = (y = y,),
-    free_energy = true,
-)
-
-# ╔═╡ c12d9f37-219b-4fab-be1f-40b8059c7c10
-result = fit(ϕs; x = x_seen, y = y_seen, σω = σω, σ = σ)
-
-# ╔═╡ 79c59641-ae43-420b-846c-df396af191e8
-q_ω = result.posteriors[:ω]
 
 # ╔═╡ 65938b06-9b7c-4780-af2f-1e29c480e5e0
 md"""
-The posterior ``q(\omega)`` is a Gaussian. The model is linear and Gaussian, so RxInfer computes it exactly, by passing messages on the model's factor graph. The right panel above is drawn from it: the band uses its mean and covariance, and the gray curves use weights sampled from it. Here are the weights themselves:
+The result is the _posterior_ distribution of the weights, which is what we know about them after seeing the observations. Like the prior, it is a Gaussian distribution, and because our model is linear and Gaussian, RxInfer computes it exactly. Unlike the prior, it prefers the weights that explain the blue points.
+
+Let's do the same as before and draw random weights, but this time from the posterior, with `rand(q_ω)`:
 """
 
-# ╔═╡ 7d05a67d-6dfc-4277-8224-9c3a4b9c1cd0
+# ╔═╡ 8cda7d9c-e0cf-400e-b099-fa664ad2311d
 md"""
-With the default settings, weights 4 to 7 belong to the bumps centered in the hidden middle. They stay near zero with wide error bars: no seen point is close enough to constrain them, so the model still holds its prior belief about them.
+Each gray curve is built in the same way as the random curves in the previous section, but now they all pass close to the blue points. The green curve uses the mean of the posterior as weights. It is our best guess for the hidden curve, and this was our first goal.
+
+Now look at the region without observations. There the gray curves disagree with each other. The observations tell us nothing about the curve in this region, so many different curves are still plausible.
+
+With the controls right under the plot you can try other families, numbers of features and prior std, and see how the posterior changes. They are the same controls as in the previous section, so both sections always show the same choice.
+"""
+
+# ╔═╡ ffbb43cb-694b-4ef6-87b7-34db9226c505
+md"""
+## Predicting the unexplored area
+
+Our second goal was to predict what values the curve could have where we don't have observations. The gray curves above already give us a feeling for it, but how do we get an actual prediction with RxInfer?
+
+It turns out that we don't need a new model for that. A prediction is just another question to the same model: what do we know about the curve ``f(x)`` at a location ``x`` where we haven't observed anything? So we give the model the locations we are interested in, together with our observations, and mark the values that we haven't observed as `missing`:
+"""
+
+# ╔═╡ 00739c32-3e5c-4b1e-9d67-301a2b0fd129
+md"""
+RxInfer computes the posterior of the curve ``f`` at every location, with or without an observation. We take the ones at the new locations. Each of them is a Gaussian distribution of the curve's value at one ``x``. Its mean is our prediction, and its standard deviation tells us how uncertain the prediction is. The plot shows the mean and a band of two standard deviations around it, which covers about 95 % of the probability.
+
+Show the hidden curve $(@bind show_hidden_curve CheckBox(default = true))
+"""
+
+# ╔═╡ f78f3b2c-dc8e-4146-9a65-c9c2ebe3bf69
+md"""
+Close to the blue points the band is narrow, because the observations pin the curve down there. In the unexplored area the band becomes wide, the model honestly tells us that it doesn't know much there. Still, the hidden curve stays inside the band. The red points are noisy measurements of the hidden curve, so some of them can lie outside of it.
+
+Some things to try:
+
+- Set the number of features ``F`` to 2. Two features are not enough to follow the observations, yet the band stays narrow. The model is confident about a curve that is wrong, because it can only explain the observations with the feature functions we gave it.
+- Choose Gaussian bumps with the smallest width. Between the bumps every feature function is close to zero, so the prediction falls back to a constant there.
+- Set the prior std ``\sigma_\omega`` to 0.1. The prior now allows only small weights, and the prediction can't reach the observations.
+- Hide the right half of the observations and compare the families. Each family continues the curve in its own way, just like the random curves in the feature functions section did.
 """
 
 # ╔═╡ a4b876df-2111-4064-990f-c808b96a4cb7
 md"""
-## Which features fit best?
+## Which feature functions should we choose?
 
-Bayesian model comparison scores a family by its **evidence** ``p(y)``: the probability of the seen data, averaged over all the weights that the prior allows. A flexible family spreads its prior over many possible curves, so it gives less probability to any particular data set. It scores well only when the data need that flexibility.
+Until now we have picked the feature functions ourselves. But different families give different predictions in the unexplored area, so which one should we trust? We can't simply compare the predictions with the red points, because in practice we don't have them, they are unexplored after all. All we can use are the collected observations.
 
-RxInfer reports the **free energy**, which for this model equals ``-\log p(y)`` exactly. Lower is better. A difference of ``d`` between two families means that the data are ``e^d`` times more probable under the better one. The cell below computes ``-\log p(y)`` by hand, from the Gaussian distribution of ``y`` under the prior, and compares:
+The Bayesian approach has an answer for this. We ask how probable our collected observations are under each family, averaged over all the weights that the prior allows. This probability is called the _model evidence_. A family that is too simple can't explain the observations, so its evidence is low. A family that is too flexible can explain almost anything, so it spreads its probability over many possible observations, and the evidence for our particular observations is low too. The evidence is highest for a family that is just flexible enough.
+
+RxInfer computes the _free energy_, which for our model equals minus the logarithm of the evidence, so a lower free energy is better. We only need to ask for it with `free_energy = true`:
 """
-
-# ╔═╡ 9aff45be-d20b-40f8-b527-31c165f77a09
-let Φ = [ϕ(x) for x in x_seen, ϕ in ϕs]
-    C = σω^2 * Φ * Φ' + σ^2 * I  # covariance of y under the prior
-    n = length(y_seen)
-    (
-        free_energy = result.free_energy[end],
-        minus_log_evidence = (y_seen' * (C \ y_seen) + logdet(C) + n * log(2π)) / 2,
-    )
-end
 
 # ╔═╡ ec5c5c40-3b1a-455e-83de-504f150b2df7
 md"""
-Now all families, with the current number of features, width and prior. The left chart shows the free energy of each family minus that of the best one. The right chart shows how far the posterior mean is from the hidden points, which the free energy never sees.
+The left chart shows the free energy of each family, minus the free energy of the best one. All families use the number of features, the width and the prior std selected above. The right chart shows how far the predictions of each family are from the red points. We can compute it here because we know the red points, but the free energy never sees them.
 """
-
-# ╔═╡ 6b16820c-03d7-485c-8e08-b34d295fc975
-family_fits = [
-    name => fit(features(name, F, ℓ); x = x_seen, y = y_seen, σω = σω, σ = σ)
-    for name in first.(families)
-]
 
 # ╔═╡ ce5df873-46ce-4eba-8f26-30a2bc60d6c7
 md"""
-With the default settings, polynomials have the lowest free energy and Laplace bumps come second, yet V shapes predict the hidden middle best and Laplace bumps do poorly there. The free energy scores only the points the model saw, so it cannot tell how a family will do where there is no data.
+With the default settings, several families explain the collected observations about equally well, and their free energies are close to each other. In the unexplored area, however, they predict very differently. The sigmoids even have the lowest free energy, but their predictions are among the furthest from the red points. The free energy only judges how well a family explains the collected observations. It can't tell how a family behaves where there are no observations, there we have to rely on our assumptions.
 
-Set *hide* to *nothing* and switch the true function: polynomials win for the cubic and steps win for the step. The waves family does not win for the wave with 10 features; the next chart shows why.
-
-The free energy also helps choose the number of features. Here it is for the selected family:
-"""
-
-# ╔═╡ 1a417930-6bd7-479c-813f-11477d18cb22
-fe_by_F = [
-    fit(features(family, n, ℓ); x = x_seen, y = y_seen, σω = σω, σ = σ).free_energy[end]
-    for n in 2:30
-]
-
-# ╔═╡ e810cfbc-a303-4073-8229-2132c2cc03b6
-md"""
-With too few features the family cannot follow the points, and the free energy is high. Past the minimum, each extra feature spreads the prior over more curves without fitting the points any better, and the free energy rises: slowly for some families, quickly for others. With the default settings, the minimum for Gaussian bumps is at F = 10.
-
-Now set the true function to the wave, hide nothing, and choose the waves family. The minimum is at F = 5, and from there the free energy climbs steadily.
-
-The same reasoning applies to the prior std. With the default settings, Gaussian bumps have a free energy of 47.7 at σω = 10, against 58.1 at 3 and 53.4 at 30.
+Now set *hide* to *nothing* and switch the hidden function. For the cubic the polynomials win, and for the step the steps win. When one of the families matches the shape of the hidden function, the free energy finds it. For the wave, none of our families matches exactly. Even our waves family doesn't, because its waves have fixed frequencies and none of them is the frequency of the hidden wave.
 """
 
 # ╔═╡ b79456c6-318c-488e-8846-7e41507f37bc
 md"""
 ## Where to go from here
 
-- Add your own family: a new line in `families`, or a new function in `truths`, shows up in the menus. Try a combination, for example a few polynomials plus Gaussian bumps.
-- Here the model knows the noise level σ. RxInfer can learn it too, from a prior on the noise variance; the [Bayesian linear regression example](https://examples.rxinfer.com/categories/basic_examples/bayesian_linear_regression/) shows how.
-- With Gaussian bumps and the x range at ±30, the band far from the data is narrower than in the hidden middle, although the model knows even less there: every bump has vanished, and only the constant is left. Spreading infinitely many bumps over the whole line, with the prior variance scaled down to match, turns this model into a Gaussian process with the squared exponential kernel ([Rasmussen & Williams, Section 4.2.1](https://gaussianprocess.org/gpml/chapters/RW4.pdf)). Far from the data, a Gaussian process returns to its prior uncertainty.
+We started with noisy observations and two questions: what curve explains them, and what could the curve look like where we have no observations. To answer them we made two assumptions, that the curve is a weighted sum of feature functions and that each observation is the value of the curve plus noise. RxInfer did the rest. Here are a few ideas to continue:
+
+- Add your own feature functions or your own hidden function. A new line in `families` or in `truths` shows up in the menus. You can also combine families, for example a few polynomials plus Gaussian bumps.
+- In this notebook the model knows the noise level ``\sigma``. RxInfer can learn it too, from a prior on the noise. The [Bayesian linear regression example](https://examples.rxinfer.com/categories/basic_examples/bayesian_linear_regression/) shows how.
+- Choose Gaussian bumps and widen the x range to ±30. Far from the observations the band becomes narrow again, although we know nothing there. All the bumps vanish there, and only the constant is left. If we spread infinitely many bumps over the whole line and scale the prior std down to match, the model turns into a _Gaussian process_ with the squared exponential kernel ([Rasmussen & Williams, Section 4.2.1](https://gaussianprocess.org/gpml/chapters/RW4.pdf)). Far from the observations, a Gaussian process returns to its prior uncertainty.
 - For more models, see the [RxInfer documentation](https://docs.rxinfer.com/stable/) and the [RxInfer examples](https://examples.rxinfer.com/).
 """
 
@@ -278,8 +278,69 @@ md"""
 md"""
 ## Appendix
 
-Plotting code.
+The controls of the feature functions and the plotting code.
 """
+
+# ╔═╡ e23636a8-17fb-4f7d-b122-d30fd6bd0bc9
+# The controls of the feature functions are shown twice, in the feature functions section and under the posterior plot.
+# Both places display the same bonds, so Pluto keeps them in sync.
+begin
+    family_bond = @bind family Select(first.(families), default = "Gaussian bumps")
+    F_bond = @bind F Slider(2:30, default = 10, show_value = true)
+    ℓ_bond = @bind ℓ Slider([0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0], default = 1.0, show_value = true)
+    σω_bond = @bind σω Slider([0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0], default = 10.0, show_value = true)
+    nothing
+end
+
+# ╔═╡ 3735bb8a-cda7-4115-a256-76601b6bd694
+ϕs = features(family, F, ℓ)
+
+# ╔═╡ d61f609d-a5c2-41b4-9c98-a6c0f6f3b5d2
+md"""
+Family $(family_bond) · features F $(F_bond) · width ℓ $(ℓ_bond)
+
+Prior std σω $(σω_bond)
+ · x range ± $(@bind x_max Slider([10, 15, 20, 30], default = 10, show_value = true))
+ · $(@bind draw CounterButton("Draw new weights"))
+"""
+
+# ╔═╡ 993004c6-fa5b-4021-8d32-1b351379a31d
+x_new = range(-x_max, x_max, length = 200)
+
+# ╔═╡ c12d9f37-219b-4fab-be1f-40b8059c7c10
+result = infer(
+    model = feature_regression(ϕs = ϕs, x = x_seen, σω = σω, σ = σ),
+    data = (y = y_seen,),
+)
+
+# ╔═╡ 79c59641-ae43-420b-846c-df396af191e8
+q_ω = result.posteriors[:ω]
+
+# ╔═╡ becca2b2-209b-4bee-8b56-b43aed490699
+md"""
+Family $(family_bond) · features F $(F_bond) · width ℓ $(ℓ_bond)
+
+Prior std σω $(σω_bond)
+"""
+
+# ╔═╡ 163f5899-1157-4695-9439-bc8f37c6b3e0
+prediction = infer(
+    model = feature_regression(ϕs = ϕs, x = [x_seen; x_new], σω = σω, σ = σ),
+    data = (y = [y_seen; fill(missing, length(x_new))],),
+)
+
+# ╔═╡ e11b7616-a93e-461b-b548-04e956252f25
+f_new = last(prediction.posteriors[:f], length(x_new))
+
+# ╔═╡ 6b16820c-03d7-485c-8e08-b34d295fc975
+family_results = [
+    name => infer(
+        model = feature_regression(ϕs = features(name, F, ℓ), x = x_seen, σω = σω, σ = σ),
+        data = (y = y_seen,),
+        free_energy = true,
+    )
+    for name in first.(families)
+]
 
 # ╔═╡ 3a6c24af-1d58-4761-a93b-8baf0a63d328
 begin
@@ -293,42 +354,33 @@ begin
     )
 end
 
-# ╔═╡ 238016aa-4c05-4639-94d1-f570cb5088d4
-let m = mean(q_ω), s = sqrt.(diag(cov(q_ω)))
-    p = scatter(0:length(m)-1, m; yerror = 2s, color = colors.mean, markerstrokecolor = colors.mean, markersize = 3,
-        legend = false, xticks = 0:length(m)-1, xlabel = "weight index i (0 is the constant)", ylabel = "ωᵢ",
-        title = "Posterior over the weights: mean ± 2 std", size = (680, 260), style...)
-    hline!(p, [0]; color = :black, alpha = 0.3)
+# ╔═╡ dd7a58f0-992b-4dd2-a2b7-43c684e691da
+let xs = range(-x_max, x_max, length = 400), rng = StableRNG(draw)
+    top = plot(xs, [ϕ.(xs) for ϕ in ϕs[2:end]]; color = colors.feature, linewidth = 1, legend = false,
+        xlims = (-x_max, x_max), ylims = (-1.25, 2.25), title = "$F feature functions ($family) plus the constant", style...)
+    random_curves = [curve(ϕs, σω .* randn(rng, length(ϕs))) for _ in 1:3]
+    bottom = plot(xs, [c.(xs) for c in random_curves]; linewidth = 1.5, legend = false,
+        xlims = (-x_max, x_max), xlabel = "x", title = "Three curves with random weights from the prior", style...)
+    plot(top, bottom; layout = (2, 1), size = (680, 600))
 end
-
-# ╔═╡ 47f6d54a-64ca-416a-a1ab-9f11799e8fba
-let best = minimum(fe_by_F)
-    p = plot(2:30, fe_by_F; marker = :circle, markersize = 3, markerstrokewidth = 0, color = colors.mean, legend = false,
-        xlabel = "number of features F", ylabel = "free energy", ylims = (best - 10, best + 120),
-        title = "$family: free energy against F (dashed: current F)", size = (680, 280), style...)
-    vline!(p, [F]; color = :black, linestyle = :dash, alpha = 0.5)
-end
-
-# ╔═╡ afe2f8be-d21e-4a79-bab9-c465974706b4
-design(ϕs, xs) = [ϕ(x) for x in xs, ϕ in ϕs]
 
 # ╔═╡ c69cacd8-ee44-45b3-ba61-1a57f57d3be1
-let names = first.(family_fits), fits = last.(family_fits)
-    fe = [r.free_energy[end] for r in fits]
+let names = first.(family_results), results = last.(family_results)
+    fe = [last(r.free_energy) for r in results]
     bar_colors = [n == family ? colors.mean : colors.feature for n in names]
     # permute = (:x, :y) draws horizontal bars; the x... attributes then describe the vertical axis
     bars = (permute = (:x, :y), xticks = (1:length(names), names), xflip = true, color = bar_colors, legend = false)
     left = bar(1:length(names), fe .- minimum(fe); bars..., ylabel = "free energy minus the best (lower is better)",
-        title = "Explaining the seen points", style...)
+        title = "Explaining the collected observations", style...)
     right = if isempty(x_hidden)
         plot(; framestyle = :none, title = "Nothing is hidden", titlefontsize = 10)
     else
-        rmse = map(names, fits) do n, r
-            e = design(features(n, F, ℓ), x_hidden) * mean(r.posteriors[:ω]) .- y_hidden
+        rmse = map(names, results) do n, r
+            e = curve(features(n, F, ℓ), mean(r.posteriors[:ω])).(x_hidden) .- y_hidden
             sqrt(sum(abs2, e) / length(e))
         end
-        bar(1:length(names), rmse; bars..., ylabel = "distance to hidden points (RMSE)",
-            title = "Predicting the hidden points", style...)
+        bar(1:length(names), rmse; bars..., ylabel = "distance to the red points (RMSE)",
+            title = "Predicting the unexplored area", style...)
     end
     plot(left, right; layout = (1, 2), size = (680, 280), bottom_margin = 3Plots.mm)
 end
@@ -341,9 +393,9 @@ end
 
 # ╔═╡ 2045b029-337a-4327-838d-f35195691aa6
 function plot_points!(p, x_seen, y_seen, x_hidden, y_hidden)
-    scatter!(p, x_seen, y_seen; color = colors.seen, markersize = 3.5, markerstrokewidth = 0, label = "seen by the model")
+    scatter!(p, x_seen, y_seen; color = colors.seen, markersize = 3.5, markerstrokewidth = 0, label = "collected observations")
     if !isempty(x_hidden)
-        scatter!(p, x_hidden, y_hidden; color = colors.hidden, markersize = 3.5, markerstrokewidth = 0, label = "hidden")
+        scatter!(p, x_hidden, y_hidden; color = colors.hidden, markersize = 3.5, markerstrokewidth = 0, label = "unexplored area")
     end
     return p
 end
@@ -351,17 +403,24 @@ end
 # ╔═╡ 9fa8ff5e-e499-4d4e-9090-1d2e6bb389ae
 let p = plot(; xlims = (-10, 10), ylims = y_window(truth), xlabel = "x", ylabel = "y", legend = :topleft, size = (680, 300), style...)
     plot_points!(p, x_seen, y_seen, x_hidden, y_hidden)
+    xs = range(-10, 10, length = 400)
+    plot!(p, xs, truth.(xs), label = "hidden curve"; lw = 3, alpha = 0.2)
+end
+
+# ╔═╡ 284b7190-6ea9-4d45-83ae-50e7392e8495
+let xs = range(-x_max, x_max, length = 400), rng = StableRNG(draw)
+    p = plot(; xlims = (-x_max, x_max), ylims = y_window(truth), xlabel = "x", legend = :topleft,
+        title = "Twenty curves with random weights from the posterior", size = (680, 300), style...)
+    for _ in 1:20
+        plot!(p, xs, curve(ϕs, rand(rng, q_ω)).(xs); color = colors.sample, alpha = 0.4, linewidth = 1, label = false)
+    end
+    plot!(p, xs, curve(ϕs, mean(q_ω)).(xs); color = colors.mean, linewidth = 2, label = "posterior mean")
+    plot_points!(p, x_seen, y_seen, x_hidden, y_hidden)
 end
 
 # ╔═╡ b8d7f0c8-62b6-4044-ba56-a103c33a74ca
-function plot_posterior!(p, ϕs, q, xs; n_samples = 20)
-    Φ = design(ϕs, xs)
-    m = Φ * mean(q)
-    s = sqrt.(max.(vec(sum((Φ * cov(q)) .* Φ, dims = 2)), 0))  # std of f(x) at each x
-    samples = Φ * rand(StableRNG(2), q, n_samples)
-    plot!(p, xs, samples; color = colors.sample, alpha = 0.35, linewidth = 1, label = false)
-    plot!(p, xs, m; ribbon = 2s, fillalpha = 0.2, color = colors.mean, linewidth = 2, label = "posterior mean ± 2 std")
-    return p
+function plot_band!(p, xs, fs)
+    plot!(p, xs, mean.(fs); ribbon = 2 .* std.(fs), fillalpha = 0.2, color = colors.mean, linewidth = 2, label = "posterior mean ± 2 std")
 end
 
 # ╔═╡ 673a52e3-52d8-46b8-a280-eb3bc19bf2db
@@ -372,26 +431,28 @@ let
     ys_data = f.(xs_data) .+ randn(StableRNG(42), 40)
     gap = abs.(xs_data) .< 4
     basis = features("Gaussian bumps", 10, 1.0)
-    q = fit(basis; x = xs_data[.!gap], y = ys_data[.!gap], σω = 10.0, σ = 1.0).posteriors[:ω]
+    xs = range(-10, 10, length = 200)
+    r = infer(
+        model = feature_regression(ϕs = basis, x = [xs_data[.!gap]; xs], σω = 10.0, σ = 1.0),
+        data = (y = [ys_data[.!gap]; fill(missing, length(xs))],),
+    )
     p = plot(; xlims = (-10, 10), ylims = y_window(f), xlabel = "x", ylabel = "y", legend = :topleft, size = (600, 400), style...)
-    plot_posterior!(p, basis, q, range(-10, 10, length = 400); n_samples = 30)
+    rng = StableRNG(2)
+    for _ in 1:30
+        plot!(p, xs, curve(basis, rand(rng, r.posteriors[:ω])).(xs); color = colors.sample, alpha = 0.35, linewidth = 1, label = false)
+    end
+    plot_band!(p, xs, last(r.posteriors[:f], length(xs)))
     plot_points!(p, xs_data[.!gap], ys_data[.!gap], xs_data[gap], ys_data[gap])
 end
 
-# ╔═╡ dd7a58f0-992b-4dd2-a2b7-43c684e691da
-let xs = range(-x_max, x_max, length = 400), Φ = design(ϕs, xs)
-    window = (xlims = (-x_max, x_max), ylims = y_window(truth), xlabel = "x")
-    strip = plot(xs, Φ[:, 2:end]; color = colors.feature, linewidth = 1, legend = false,
-        xlims = (-x_max, x_max), ylims = (-1.25, 2.25), title = "$F features ($family) plus the constant", style...)
-    prior = plot(xs, Φ * (σω .* randn(StableRNG(1), length(ϕs), 3)); linewidth = 1.5, legend = false,
-        title = "Before data: 3 functions from the prior", window..., style...)
-    posterior = plot(; title = "After data: the posterior", legend = :topleft, window..., style...)
-    plot_posterior!(posterior, ϕs, q_ω, xs)
-    if show_truth
-        plot!(posterior, xs, truth.(xs); color = colors.truth, linestyle = :dash, linewidth = 1.5, label = "true function")
+# ╔═╡ 654d6059-8f71-40a8-9a20-10a1a1453175
+let p = plot(; xlims = (-x_max, x_max), ylims = y_window(truth), xlabel = "x", legend = :topleft,
+        title = "Prediction of the curve", size = (680, 300), style...)
+    plot_band!(p, x_new, f_new)
+    if show_hidden_curve
+        plot!(p, x_new, truth.(x_new); color = colors.truth, linestyle = :dash, linewidth = 1.5, label = "hidden curve")
     end
-    plot_points!(posterior, x_seen, y_seen, x_hidden, y_hidden)
-    plot(strip, prior, posterior; layout = @layout([a{0.25h}; b c]), size = (680, 520))
+    plot_points!(p, x_seen, y_seen, x_hidden, y_hidden)
 end
 
 # ╔═╡ 00000000-0000-0000-0000-000000000001
@@ -2435,43 +2496,47 @@ uuid = "23338594-aafe-5451-b93e-139f81909106"
 # ╠═58d3c33e-5dc4-4552-a69d-b38905a28762
 # ╟─e185209f-de8d-4979-9639-e205780e6dc3
 # ╟─15829721-1ac2-40ae-89c5-d123345d4556
-# ╟─41d87b33-ecb5-4d17-8a8f-275980cf954d
-# ╟─9fa8ff5e-e499-4d4e-9090-1d2e6bb389ae
 # ╠═c409e27a-4d8a-4bac-9d8b-78cfa9d04683
 # ╠═cf0233d5-dd39-4ed0-ba28-f1db82367a77
+# ╟─41d87b33-ecb5-4d17-8a8f-275980cf954d
+# ╟─9fa8ff5e-e499-4d4e-9090-1d2e6bb389ae
 # ╠═9ef5db76-cf2a-4f25-b674-03339e94ad46
-# ╠═5a9ad99d-e8e2-437d-a8b4-33e38b03d5b2
 # ╟─6a65afa2-0751-457c-b43a-4c665c0c0ddb
+# ╟─d4976d03-bb5a-4f5b-88f7-b49a67e237c4
 # ╠═2f159e95-1a23-4573-a1ba-6a427a5ec393
-# ╠═c3275744-7f56-4919-bf04-f88a06b51fc8
 # ╠═28d2a410-7497-4874-aa94-4fac5afda7a1
+# ╠═c3275744-7f56-4919-bf04-f88a06b51fc8
+# ╠═3735bb8a-cda7-4115-a256-76601b6bd694
 # ╟─cf3f57cd-81c4-472f-bea4-83cdedbdcdad
+# ╠═5304eb43-5021-4e3b-ba07-511ad68e9b0a
 # ╟─d61f609d-a5c2-41b4-9c98-a6c0f6f3b5d2
 # ╟─dd7a58f0-992b-4dd2-a2b7-43c684e691da
-# ╠═3735bb8a-cda7-4115-a256-76601b6bd694
 # ╟─4986b07e-5511-45e4-ae87-4eba30100788
 # ╟─805cedff-4337-460b-a47b-6eaf84e10fce
 # ╠═62a29264-c488-4e6f-a02b-1edb25c0cb3e
 # ╟─54117dfe-7fcc-40e1-b5ee-80b1b722889c
-# ╠═df01f7ab-d316-42a9-be67-06cf9f9ed930
 # ╠═c12d9f37-219b-4fab-be1f-40b8059c7c10
 # ╠═79c59641-ae43-420b-846c-df396af191e8
 # ╟─65938b06-9b7c-4780-af2f-1e29c480e5e0
-# ╟─238016aa-4c05-4639-94d1-f570cb5088d4
-# ╟─7d05a67d-6dfc-4277-8224-9c3a4b9c1cd0
+# ╟─284b7190-6ea9-4d45-83ae-50e7392e8495
+# ╟─becca2b2-209b-4bee-8b56-b43aed490699
+# ╟─8cda7d9c-e0cf-400e-b099-fa664ad2311d
+# ╟─ffbb43cb-694b-4ef6-87b7-34db9226c505
+# ╠═993004c6-fa5b-4021-8d32-1b351379a31d
+# ╠═163f5899-1157-4695-9439-bc8f37c6b3e0
+# ╠═e11b7616-a93e-461b-b548-04e956252f25
+# ╟─00739c32-3e5c-4b1e-9d67-301a2b0fd129
+# ╟─654d6059-8f71-40a8-9a20-10a1a1453175
+# ╟─f78f3b2c-dc8e-4146-9a65-c9c2ebe3bf69
 # ╟─a4b876df-2111-4064-990f-c808b96a4cb7
-# ╠═9aff45be-d20b-40f8-b527-31c165f77a09
-# ╟─ec5c5c40-3b1a-455e-83de-504f150b2df7
 # ╠═6b16820c-03d7-485c-8e08-b34d295fc975
+# ╟─ec5c5c40-3b1a-455e-83de-504f150b2df7
 # ╟─c69cacd8-ee44-45b3-ba61-1a57f57d3be1
 # ╟─ce5df873-46ce-4eba-8f26-30a2bc60d6c7
-# ╠═1a417930-6bd7-479c-813f-11477d18cb22
-# ╟─47f6d54a-64ca-416a-a1ab-9f11799e8fba
-# ╟─e810cfbc-a303-4073-8229-2132c2cc03b6
 # ╟─b79456c6-318c-488e-8846-7e41507f37bc
 # ╟─f389cfdc-5050-4933-b6d5-3a3155767f8c
+# ╟─e23636a8-17fb-4f7d-b122-d30fd6bd0bc9
 # ╟─3a6c24af-1d58-4761-a93b-8baf0a63d328
-# ╟─afe2f8be-d21e-4a79-bab9-c465974706b4
 # ╟─62bf9392-ded9-4d9c-9090-eb230d95e79e
 # ╟─2045b029-337a-4327-838d-f35195691aa6
 # ╟─b8d7f0c8-62b6-4044-ba56-a103c33a74ca
